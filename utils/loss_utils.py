@@ -63,6 +63,30 @@ def ssim(img1, img2, window_size=11, size_average=True):
 
     return _ssim(img1, img2, window, window_size, channel, size_average)
 
+def ms_ssim(img1, img2, window_size=11, size_average=True, weights=None):
+    if weights is None:
+        weights = img1.new_tensor([0.0448, 0.2856, 0.3001, 0.2363, 0.1333])
+    else:
+        weights = img1.new_tensor(weights)
+
+    if img1.dim() == 3:
+        img1 = img1.unsqueeze(0)
+        img2 = img2.unsqueeze(0)
+
+    levels = weights.numel()
+    mssim = []
+    for _ in range(levels):
+        mssim.append(ssim(img1, img2, window_size=window_size, size_average=size_average).clamp(min=1e-6))
+        if min(img1.shape[-2:]) < 2:
+            break
+        img1 = F.avg_pool2d(img1, kernel_size=2, stride=2)
+        img2 = F.avg_pool2d(img2, kernel_size=2, stride=2)
+
+    mssim = torch.stack(mssim)
+    weights = weights[:mssim.numel()]
+    weights = weights / weights.sum()
+    return torch.prod(mssim ** weights)
+
 def _ssim(img1, img2, window, window_size, channel, size_average=True):
     mu1 = F.conv2d(img1, window, padding=window_size // 2, groups=channel)
     mu2 = F.conv2d(img2, window, padding=window_size // 2, groups=channel)

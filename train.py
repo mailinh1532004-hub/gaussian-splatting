@@ -12,7 +12,7 @@
 import os
 import torch
 from random import randint
-from utils.loss_utils import l1_loss, ssim
+from utils.loss_utils import l1_loss, ms_ssim, ssim
 from gaussian_renderer import render, network_gui
 import sys
 from scene import Scene, GaussianModel
@@ -123,7 +123,8 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         else:
             ssim_value = ssim(image, gt_image)
 
-        loss = (1.0 - opt.lambda_dssim) * Ll1 + opt.lambda_dssim * (1.0 - ssim_value)
+        ms_ssim_value = ms_ssim(image, gt_image)
+        loss = opt.lambda_l1 * Ll1 + opt.lambda_dssim * (1.0 - ssim_value) + opt.lambda_ms_dssim * (1.0 - ms_ssim_value)
 
         # Depth regularization
         Ll1depth_pure = 0.0
