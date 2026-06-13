@@ -20,6 +20,7 @@ from utils.general_utils import safe_state, get_expon_lr_func
 import uuid
 from tqdm import tqdm
 from utils.image_utils import psnr
+from lpipsPyTorch import lpips
 from argparse import ArgumentParser, Namespace
 from arguments import ModelParams, PipelineParams, OptimizationParams
 try:
@@ -227,9 +228,19 @@ def training_report(tb_writer, iteration, Ll1, loss, l1_loss, elapsed, testing_i
         for config in validation_configs:
             if config['cameras'] and len(config['cameras']) > 0:
                 l1_test = 0.0
+                ssim_test = 0.0
                 psnr_test = 0.0
+                lpips_test = 0.0
+                render_time_test = 0.0
                 for idx, viewpoint in enumerate(config['cameras']):
+                    render_start = torch.cuda.Event(enable_timing=True)
+                    render_end = torch.cuda.Event(enable_timing=True)
+                    render_start.record()
                     image = torch.clamp(renderFunc(viewpoint, scene.gaussians, *renderArgs)["render"], 0.0, 1.0)
+                    render_end.record()
+                    torch.cuda.synchronize()
+                    render_time_test += render_start.elapsed_time(render_end)
+
                     gt_image = torch.clamp(viewpoint.original_image.to("cuda"), 0.0, 1.0)
                     if train_test_exp:
                         image = image[..., image.shape[-1] // 2:]
@@ -239,13 +250,23 @@ def training_report(tb_writer, iteration, Ll1, loss, l1_loss, elapsed, testing_i
                         if iteration == testing_iterations[0]:
                             tb_writer.add_images(config['name'] + "_view_{}/ground_truth".format(viewpoint.image_name), gt_image[None], global_step=iteration)
                     l1_test += l1_loss(image, gt_image).mean().double()
-                    psnr_test += psnr(image, gt_image).mean().double()
+                    ssim_test += ssim(image, gt_image).mean().double()
+                    psnr_test += psnr(image[None], gt_image[None]).mean().double()
+                    lpips_test += lpips(image[None], gt_image[None], net_type='vgg').mean().double()
+                render_time_test /= len(config['cameras'])
+                fps_test = 1000.0 / render_time_test if render_time_test > 0 else 0.0
+                ssim_test /= len(config['cameras'])
                 psnr_test /= len(config['cameras'])
+                lpips_test /= len(config['cameras'])
                 l1_test /= len(config['cameras'])          
-                print("\n[ITER {}] Evaluating {}: L1 {} PSNR {}".format(iteration, config['name'], l1_test, psnr_test))
+                print("\n[ITER {}] Evaluating {}: L1 {} SSIM {} PSNR {} LPIPS {} FPS {}".format(iteration, config['name'], l1_test, ssim_test, psnr_test, lpips_test, fps_test))
                 if tb_writer:
                     tb_writer.add_scalar(config['name'] + '/loss_viewpoint - l1_loss', l1_test, iteration)
+                    tb_writer.add_scalar(config['name'] + '/loss_viewpoint - ssim', ssim_test, iteration)
                     tb_writer.add_scalar(config['name'] + '/loss_viewpoint - psnr', psnr_test, iteration)
+                    tb_writer.add_scalar(config['name'] + '/loss_viewpoint - lpips', lpips_test, iteration)
+                    tb_writer.add_scalar(config['name'] + '/render - fps', fps_test, iteration)
+                    tb_writer.add_scalar(config['name'] + '/render - mean_time_ms', render_time_test, iteration)
 
         if tb_writer:
             tb_writer.add_histogram("scene/opacity_histogram", scene.gaussians.get_opacity, iteration)

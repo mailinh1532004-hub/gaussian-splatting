@@ -12,6 +12,7 @@
 import torch
 from scene import Scene
 import os
+import json
 from tqdm import tqdm
 from os import makedirs
 from gaussian_renderer import render
@@ -28,22 +29,46 @@ except:
 
 
 def render_set(model_path, name, iteration, views, gaussians, pipeline, background, train_test_exp, separate_sh):
-    render_path = os.path.join(model_path, name, "ours_{}".format(iteration), "renders")
-    gts_path = os.path.join(model_path, name, "ours_{}".format(iteration), "gt")
+    method_path = os.path.join(model_path, name, "ours_{}".format(iteration))
+    render_path = os.path.join(method_path, "renders")
+    gts_path = os.path.join(method_path, "gt")
 
     makedirs(render_path, exist_ok=True)
     makedirs(gts_path, exist_ok=True)
 
+    render_times = {}
     for idx, view in enumerate(tqdm(views, desc="Rendering progress")):
+        start = torch.cuda.Event(enable_timing=True)
+        end = torch.cuda.Event(enable_timing=True)
+        start.record()
         rendering = render(view, gaussians, pipeline, background, use_trained_exp=train_test_exp, separate_sh=separate_sh)["render"]
+        end.record()
+        torch.cuda.synchronize()
+        render_time_ms = start.elapsed_time(end)
+
         gt = view.original_image[0:3, :, :]
 
-        if args.train_test_exp:
+        if train_test_exp:
             rendering = rendering[..., rendering.shape[-1] // 2:]
             gt = gt[..., gt.shape[-1] // 2:]
 
-        torchvision.utils.save_image(rendering, os.path.join(render_path, '{0:05d}'.format(idx) + ".png"))
-        torchvision.utils.save_image(gt, os.path.join(gts_path, '{0:05d}'.format(idx) + ".png"))
+        image_name = '{0:05d}.png'.format(idx)
+        render_times[image_name] = render_time_ms
+        torchvision.utils.save_image(rendering, os.path.join(render_path, image_name))
+        torchvision.utils.save_image(gt, os.path.join(gts_path, image_name))
+
+    if render_times:
+        mean_render_time_ms = sum(render_times.values()) / len(render_times)
+        fps = 1000.0 / mean_render_time_ms if mean_render_time_ms > 0 else 0.0
+        with open(os.path.join(method_path, "render_times.json"), "w") as fp:
+            json.dump({
+                "mean_render_time_ms": mean_render_time_ms,
+                "FPS": fps,
+                "per_view_render_time_ms": render_times,
+                "per_view_FPS": {name: 1000.0 / value if value > 0 else 0.0 for name, value in render_times.items()}
+            }, fp, indent=True)
+        print("  Mean render time: {:>12.7f} ms".format(mean_render_time_ms))
+        print("  FPS             : {:>12.7f}".format(fps))
 
 def render_sets(dataset : ModelParams, iteration : int, pipeline : PipelineParams, skip_train : bool, skip_test : bool, separate_sh: bool):
     with torch.no_grad():

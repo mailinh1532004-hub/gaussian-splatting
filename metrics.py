@@ -21,6 +21,14 @@ from tqdm import tqdm
 from utils.image_utils import psnr
 from argparse import ArgumentParser
 
+def readRenderTimings(method_dir):
+    timings_path = method_dir / "render_times.json"
+    if not timings_path.exists():
+        return None
+
+    with open(timings_path) as fp:
+        return json.load(fp)
+
 def readImages(renders_dir, gt_dir):
     renders = []
     gts = []
@@ -63,6 +71,7 @@ def evaluate(model_paths):
                 gt_dir = method_dir/ "gt"
                 renders_dir = method_dir / "renders"
                 renders, gts, image_names = readImages(renders_dir, gt_dir)
+                render_timings = readRenderTimings(method_dir)
 
                 ssims = []
                 psnrs = []
@@ -76,6 +85,8 @@ def evaluate(model_paths):
                 print("  SSIM : {:>12.7f}".format(torch.tensor(ssims).mean(), ".5"))
                 print("  PSNR : {:>12.7f}".format(torch.tensor(psnrs).mean(), ".5"))
                 print("  LPIPS: {:>12.7f}".format(torch.tensor(lpipss).mean(), ".5"))
+                if render_timings is not None:
+                    print("  FPS  : {:>12.7f}".format(render_timings.get("FPS", 0.0)))
                 print("")
 
                 full_dict[scene_dir][method].update({"SSIM": torch.tensor(ssims).mean().item(),
@@ -84,6 +95,11 @@ def evaluate(model_paths):
                 per_view_dict[scene_dir][method].update({"SSIM": {name: ssim for ssim, name in zip(torch.tensor(ssims).tolist(), image_names)},
                                                             "PSNR": {name: psnr for psnr, name in zip(torch.tensor(psnrs).tolist(), image_names)},
                                                             "LPIPS": {name: lp for lp, name in zip(torch.tensor(lpipss).tolist(), image_names)}})
+                if render_timings is not None:
+                    full_dict[scene_dir][method].update({"FPS": render_timings.get("FPS", 0.0),
+                                                         "Mean render time (ms)": render_timings.get("mean_render_time_ms", 0.0)})
+                    per_view_dict[scene_dir][method].update({"FPS": render_timings.get("per_view_FPS", {}),
+                                                             "Render time (ms)": render_timings.get("per_view_render_time_ms", {})})
 
             with open(scene_dir + "/results.json", 'w') as fp:
                 json.dump(full_dict[scene_dir], fp, indent=True)
